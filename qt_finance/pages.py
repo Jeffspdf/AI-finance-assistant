@@ -2,6 +2,7 @@
 
 import csv
 from datetime import date, datetime
+from html import escape
 import json
 from operator import ge, gt, le, lt
 from pathlib import Path
@@ -9,10 +10,10 @@ import re
 import sqlite3
 
 from PySide6.QtCore import QLocale, Qt, QUrl, Signal
-from PySide6.QtGui import QDesktopServices, QIntValidator
+from PySide6.QtGui import QColor, QDesktopServices, QIntValidator, QTextCharFormat, QTextCursor
 from PySide6.QtWidgets import (
     QApplication, QCheckBox, QDialog, QDialogButtonBox, QFileDialog, QFormLayout, QGridLayout, QHBoxLayout, QLineEdit, QMenu,
-    QPushButton, QTabWidget, QVBoxLayout, QWidget,
+    QListWidget, QListWidgetItem, QPushButton, QSplitter, QTabWidget, QTextBrowser, QTextEdit, QVBoxLayout, QWidget,
 )
 
 from finance.analytics import budget_report, goal_progress, month_records, overview, yuan
@@ -1068,6 +1069,7 @@ class BudgetPage(Page):
         row.addWidget(self.category)
         row.addWidget(amount_field, 1)
         self.action(row, '保存预算', self.save, primary=True)
+        self.action(row, '删除预算', self.delete_budget)
         self.action(row, '复制上月', self.copy_previous)
         self.action(row, '建议预算', self.suggest)
         for index in range(row.count()):
@@ -1075,7 +1077,10 @@ class BudgetPage(Page):
         self.amount.textChanged.connect(lambda _: self.set_amount_error(''))
         self.coverage = label('', 'muted')
         self.layout.addWidget(self.coverage)
-        self.view, self.model = self.add_table([(name, name) for name in ('分类', '预算', '已支出', '剩余', '使用率', '超支')])
+        self.view, self.model = self.add_table(
+            [(name, name) for name in ('分类', '预算', '已支出', '剩余', '使用率', '超支')],
+            multiple=True,
+        )
         actions = toolbar(self.layout)
         self.action(actions, '查看选中预算的依据', self.show_evidence)
         self.action(actions, '查看对应账单', self.open_ledger)
@@ -1134,6 +1139,39 @@ class BudgetPage(Page):
         self.store.save_budget(self.month.currentText(), self.category.currentText(), cents)
         self.amount.clear()
         self.changed('预算已保存。')
+
+    def delete_budget(self):
+        month = self.month.currentText()
+        rows = selected_rows(self.view, self.model)
+        if not rows:
+            self.owner.notice('请先在下方预算表选择要删除的分类；支持 Ctrl/Shift 多选。')
+            return
+        budgets = self.store.budgets(month)
+        selected = [(row['分类'], budgets[row['分类']]) for row in rows
+                    if row['分类'] in budgets]
+        if not selected:
+            self.owner.notice(f'{month} 没有可删除的选中预算。')
+            return
+        preview = '\n'.join(f'{category} · ¥{yuan(amount)}' for category, amount in selected)
+        count_text = '1 项预算' if len(selected) == 1 else f'{len(selected)} 项预算'
+        if not confirm(
+            self,
+            '删除预算',
+            f'删除 {month} 的{count_text}？\n\n{preview}\n\n'
+            '交易记录、其他分类预算和储蓄目标不会改变。',
+            accept='确认删除',
+            decline='保留预算',
+        ):
+            return
+        removed = self.store.delete_budgets(
+            month, [category for category, _ in selected], confirmed=True,
+        )
+        if removed:
+            self.amount.clear()
+            self.changed(f'已删除 {month} 的 {removed} 项预算。')
+        else:
+            self.refresh()
+            self.owner.notice(f'{month} 的选中预算已不存在。')
 
     def copy_previous(self):
         month = self.month.currentText()
@@ -1543,19 +1581,154 @@ class BackupPage(Page):
             self.changed('账本已恢复，恢复前备份已保留。')
 
 
+def markdown_to_html(title, text):
+    """Render the small offline-help Markdown subset without third-party packages."""
+    output = [f'<h2>{escape(title)}</h2>']
+    paragraph = []
+    items = []
+
+    def inline(value):
+        value = re.sub(r'\*\*(.+?)\*\*', r'<b>\1</b>', value)
+        return re.sub(r'`([^`]+)`', r'<code>\1</code>', value)
+
+    def flush_paragraph():
+        if paragraph:
+            output.append('<p>' + inline('<br>'.join(paragraph)) + '</p>')
+            paragraph.clear()
+
+    def flush_items():
+        if items:
+            output.append('<ul>' + ''.join(f'<li>{inline(item)}</li>' for item in items) + '</ul>')
+            items.clear()
+
+    for raw in text.splitlines():
+        line = raw.strip()
+        if not line:
+            flush_paragraph()
+            flush_items()
+        elif line.startswith('- '):
+            flush_paragraph()
+            items.append(escape(line[2:].strip()))
+        elif line.startswith('### '):
+            flush_paragraph()
+            flush_items()
+            output.append(f'<h3>{escape(line[4:].strip())}</h3>')
+        elif line.startswith('## '):
+            flush_paragraph()
+            flush_items()
+            output.append(f'<h2>{escape(line[3:].strip())}</h2>')
+        elif line.startswith('# '):
+            flush_paragraph()
+            flush_items()
+            output.append(f'<h1>{escape(line[2:].strip())}</h1>')
+        else:
+            flush_items()
+            paragraph.append(escape(line))
+    flush_paragraph()
+    flush_items()
+    return '<html><body>' + ''.join(output) + '</body></html>'
+
+
 class HelpPage(Page):
+    HIGHLIGHT = QColor('#fff1a8')
+
     def __init__(self, owner, asset_root):
-        super().__init__(owner, '使用帮助', '本地帮助按主题查看。')
-        topics = {name: text.replace('设置与连接 → 管理账户与绑定', '侧栏 → 资金账户')
-                  for name, text in load_help(asset_root / 'help.md').items()}
-        topics['对话记账'] = '例如输入「今天我花了100元喝星巴克」。核对日期、金额和分类，选微信、支付宝、银行卡、现金或其他，然后确认记账。取消可放弃草稿。开启本次会话联网理解后，模型可以理解复杂的单笔人民币消费表达，例如「昨晚去星巴克，用微信结的」。可继续回复金额或改支付方式，再确认入账。'
-        chapters = ComboBox()
-        chapters.addItems(topics)
-        self.layout.addWidget(chapters)
-        text = readonly_text('')
-        self.layout.addWidget(text, 1)
-        chapters.currentTextChanged.connect(lambda name: text.setPlainText(topics[name]))
-        text.setPlainText(topics[chapters.currentText()])
+        super().__init__(owner, '使用帮助', '本地搜索并按主题查看，完全离线。')
+        self.topics = dict(load_help(asset_root / 'help.md'))
+        self.topics['对话记账'] = (
+            '例如输入「今天我花了100元喝星巴克」。核对日期、金额和分类，选微信、支付宝、银行卡、现金或其他，然后确认记账。'
+            '取消可放弃草稿。开启本次会话联网理解后，模型可以理解复杂的单笔人民币消费表达，例如「昨晚去星巴克，用微信结的」。'
+            '可继续回复金额或改支付方式，再确认入账。'
+        )
+        self.search = QLineEdit()
+        self.search.setPlaceholderText('搜索帮助…')
+        self.search.setClearButtonEnabled(True)
+        self.search.setAccessibleName('搜索帮助')
+        self.chapters = QListWidget()
+        self.chapters.setObjectName('helpTopics')
+        self.chapters.setAccessibleName('帮助章节')
+        self.chapters.setMinimumWidth(160)
+        left = QWidget()
+        left_layout = QVBoxLayout(left)
+        left_layout.setContentsMargins(0, 0, 0, 0)
+        left_layout.setSpacing(8)
+        left_layout.addWidget(self.search)
+        left_layout.addWidget(self.chapters, 1)
+        left.setMinimumWidth(190)
+        self.body = QTextBrowser()
+        self.body.setObjectName('helpBody')
+        self.body.setOpenExternalLinks(False)
+        self.body.document().setDocumentMargin(14)
+        self.splitter = QSplitter(Qt.Orientation.Horizontal)
+        self.splitter.addWidget(left)
+        self.splitter.addWidget(self.body)
+        self.splitter.setStretchFactor(0, 0)
+        self.splitter.setStretchFactor(1, 1)
+        self.splitter.setSizes([220, 700])
+        self.layout.addWidget(self.splitter, 1)
+        self.search.textChanged.connect(self.filter_topics)
+        self.chapters.currentItemChanged.connect(self.show_topic)
+        self.filter_topics()
+
+    def current_title(self):
+        item = self.chapters.currentItem()
+        return item.data(Qt.ItemDataRole.UserRole) if item is not None else None
+
+    def filter_topics(self, *_):
+        query = self.search.text().strip()
+        current = self.current_title()
+        needle = query.casefold()
+        matches = [title for title, body in self.topics.items()
+                   if not needle or needle in title.casefold() or needle in body.casefold()]
+        self.chapters.blockSignals(True)
+        self.chapters.clear()
+        for title in matches:
+            item = QListWidgetItem(title)
+            item.setData(Qt.ItemDataRole.UserRole, title)
+            self.chapters.addItem(item)
+        if matches:
+            self.chapters.setCurrentRow(matches.index(current) if current in matches else 0)
+        else:
+            empty = QListWidgetItem('没有匹配的章节')
+            empty.setFlags(Qt.ItemFlag.NoItemFlags)
+            self.chapters.addItem(empty)
+        self.chapters.blockSignals(False)
+        if matches:
+            self.show_topic(self.chapters.currentItem())
+        else:
+            self.body.setHtml('<p style="color:#5f6c65;">没有匹配的章节。</p>')
+            self.body.setExtraSelections([])
+
+    def show_topic(self, current, previous=None):
+        if current is None:
+            return
+        title = current.data(Qt.ItemDataRole.UserRole)
+        if not title:
+            return
+        self.body.setHtml(markdown_to_html(title, self.topics[title]))
+        self.highlight_matches()
+
+    def highlight_matches(self):
+        self.body.setExtraSelections([])
+        query = self.search.text().strip()
+        if not query:
+            return
+        document = self.body.document()
+        cursor = QTextCursor(document)
+        selections = []
+        while True:
+            found = document.find(query, cursor)
+            if found.isNull():
+                break
+            selection = QTextEdit.ExtraSelection()
+            selection.cursor = found
+            fmt = QTextCharFormat()
+            fmt.setBackground(self.HIGHLIGHT)
+            selection.format = fmt
+            selections.append(selection)
+            cursor = QTextCursor(document)
+            cursor.setPosition(found.selectionEnd())
+        self.body.setExtraSelections(selections)
 
 
 class SettingsPage(Page):

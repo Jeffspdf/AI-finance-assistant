@@ -117,6 +117,27 @@ def test_goals_and_budget_persist(tmp_path):
     db.save_goal(dict(name='目标',target_cents=600000,saved_cents=0,start_date='2026-10-09',deadline='2027-04-09',income_cents=500000,budget_cents=380000))
     other=Store(p); assert other.budgets('2026-09')=={'餐饮':12345}; assert len(other.goals())==1
 
+
+def test_delete_single_budget_requires_confirmation_and_preserves_others(tmp_path):
+    db = Store(tmp_path / 'budget-delete.sqlite3')
+    db.save_budget('2026-09', '餐饮', 12345)
+    db.save_budget('2026-09', '交通', 5000)
+    with pytest.raises(ValueError, match='确认删除预算'):
+        db.delete_budget('2026-09', '餐饮')
+    assert db.budgets('2026-09') == {'餐饮': 12345, '交通': 5000}
+    assert db.delete_budget('2026-09', '餐饮', confirmed=True) is True
+    assert db.budgets('2026-09') == {'交通': 5000}
+    assert db.delete_budget('2026-09', '餐饮', confirmed=True) is False
+
+
+def test_delete_multiple_budgets_is_atomic(tmp_path):
+    db = Store(tmp_path / 'budget-delete-many.sqlite3')
+    db.save_budget('2026-09', '餐饮', 12345)
+    db.save_budget('2026-09', '交通', 5000)
+    db.save_budget('2026-09', '购物', 8000)
+    assert db.delete_budgets('2026-09', ['餐饮', '购物'], confirmed=True) == 2
+    assert db.budgets('2026-09') == {'交通': 5000}
+
 QUESTIONS=[
  '上个月餐饮花了多少？','上个月交通支出多少？','上个月购物支出多少？','上个月教育支出多少？',
  '上个月娱乐支出多少？','上个月医疗支出多少？','上个月居住支出多少？','上个月生活缴费支出多少？',

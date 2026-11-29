@@ -404,6 +404,38 @@ class Store(Refunds,Reconciliation,BackupManagement):
         with self.connect() as db:
             db.execute('INSERT OR REPLACE INTO budgets VALUES (?,?,?)', (month,category,int(cents)))
 
+    def delete_budget(self, month, category, *, confirmed=False):
+        """Delete one month/category budget after explicit confirmation."""
+        return self.delete_budgets(month, (category,), confirmed=confirmed) == 1
+
+    def delete_budgets(self, month, categories, *, confirmed=False):
+        """Delete selected month/category budgets atomically after confirmation."""
+        if self.read_only:
+            raise ValueError('只读账本不能删除预算')
+        if confirmed is not True:
+            raise ValueError('请先明确确认删除预算')
+        categories = tuple(dict.fromkeys(categories))
+        for category in categories:
+            self._validate_budget(month, category, 0)
+        removed = 0
+        with self.connect() as db:
+            db.execute('BEGIN IMMEDIATE')
+            for category in categories:
+                old = db.execute(
+                    'SELECT amount_cents FROM budgets WHERE month=? AND category=?',
+                    (month, category),
+                ).fetchone()
+                if old is None:
+                    continue
+                db.execute('DELETE FROM budgets WHERE month=? AND category=?', (month, category))
+                audit(db, 'budget_deleted', f'{month}/{category}', {
+                    'month': month,
+                    'category': category,
+                    'amount_cents': int(old['amount_cents']),
+                })
+                removed += 1
+        return removed
+
     def save_budgets(self,month,amounts):
         """Apply one existing budget suggestion atomically, including validation."""
         if self.read_only:raise ValueError('只读账本不能修改预算')

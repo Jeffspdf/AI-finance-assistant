@@ -1,7 +1,7 @@
 """Draft planning conditions. Drafts are never InputFacts until the user confirms."""
 import re
 import unicodedata
-from finance.categories import category_options
+from finance.categories import categories_in_question, category_options
 from .expense_draft import expense_amount
 
 FIELDS = ('target_cents', 'months', 'saved_cents', 'income_cents', 'budget_cents')
@@ -54,12 +54,14 @@ def draft_request(question, previous=None):
     for clause in re.split('[，,。；;]', text):
         if not re.search('不能动|不动|保留|不想影响|别动|不要动|别减少|不能减少|不能减|不要减|不削减|不能碰|别砍|不能砍', clause):
             continue
-        matches = [c for c in category_options('支出') if c in clause]
+        matches = categories_in_question(clause)
         if '房租' in clause:
-            matches.append('居住')
+            if '居住' not in matches:
+                matches.append('居住')
             notes.append('房租暂按整个「居住」类别保护，请核对。')
         if re.search('聚餐|吃饭|外卖', clause):
-            matches.append('餐饮')
+            if '餐饮' not in matches:
+                matches.append('餐饮')
             notes.append('账单分类不能可靠识别周末聚餐，暂保护整个「餐饮」类别；请确认或调整。')
         if re.search('饭钱|伙食', clause):
             matches.append('餐饮')

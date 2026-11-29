@@ -2,15 +2,27 @@
 import calendar
 import re
 from finance.qa import month_shift, parse_question
-from finance.categories import category_options
+from finance.categories import CATEGORY_ALIASES, category_options, normalize_category_terms
 from .query_errors import QueryFailure, query_failure
 
 MONTH = r'20\d{2}-(?:0[1-9]|1[0-2])'
 PREFIX = r'^(?:那么|那个(?=月)|然后|再看看|再看|顺便|另外|换成|改看|那)'
-ALIASES = {word: category for category, words in {
-    '居住': '房租 租金 月供', '餐饮': '外卖 奶茶 吃饭 食堂', '交通': '打车 公交 地铁',
-    '购物': '日用品 买东西', '教育': '学费 书 课程', '医疗': '看病 药',
-    '生活缴费': '水电 话费 网费'}.items() for word in words.split()}
+ALIASES = {
+    word: category
+    for category, words in CATEGORY_ALIASES.items()
+    for word in words
+}
+ALIASES.update({
+    '美团': '餐饮', '饿了么': '餐饮', '面馆': '餐饮', '肯德基': '餐饮',
+    '麦当劳': '餐饮', '星巴克': '餐饮', '便利店': '餐饮',
+    '公交': '交通', '地铁': '交通', '滴滴': '交通', '铁路': '交通',
+    '火车': '交通', '高铁': '交通', '机票': '交通', '加油': '交通',
+    '停车': '交通', '共享单车': '交通',
+    '淘宝': '购物', '京东': '购物', '拼多多': '购物', '超市': '购物',
+    '服装': '购物', '鞋': '购物', '数码': '购物',
+    '医院': '医疗', '药店': '医疗', '药房': '医疗', '挂号': '医疗',
+    '影院': '娱乐', '电影': '娱乐', '游戏': '娱乐',
+})
 
 
 def clarify(message, choices=(), code=QueryFailure.UNSUPPORTED_CONDITION):
@@ -31,10 +43,11 @@ def compile_query(text, previous, months, today, merchants):
     if merchant and body in ('只看'+merchant, '只查'+merchant):
         return None, None
     # Match merchants as whole literal spans before replacing category vocabulary.
-    for word, category in ALIASES.items():
+    for word, category in sorted(ALIASES.items(), key=lambda item: len(item[0]), reverse=True):
         if word in body and not (merchant and word in merchant and
                                  (word != merchant or '在'+merchant in body)):
             body = body.replace(word, category)
+    body = normalize_category_terms(body)
     if merchant and merchant in body:
         body = body.replace(merchant, '商户条件', 1)
     else:

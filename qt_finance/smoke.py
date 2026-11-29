@@ -935,6 +935,18 @@ def import_budget_backup(app, window, directory, output):
     assert 'budget.spent_minus_limit' in evidence.tabs.widget(2).toPlainText()
     assert 'Qt 导入商户' in evidence.tabs.widget(2).toPlainText()
     evidence.close()
+    budget.category.setCurrentText('交通')
+    budget.amount.setText('100.00')
+    click(budget, '保存预算')
+    budget.view.selectAll()
+    with patch('qt_finance.pages.confirm', return_value=True):
+        click(budget, '删除预算')
+    assert '餐饮' not in window.workspace.store.budgets(original_month)
+    assert '交通' not in window.workspace.store.budgets(original_month)
+    budget.category.setCurrentText('餐饮')
+    budget.amount.setText('200.00')
+    click(budget, '保存预算')
+    assert window.workspace.store.budgets(original_month)['餐饮'] == 20000
     click(budget, '查看对应账单')
     assert window.current == 'ledger' and ledger.month_filter.currentText() == when.strftime('%Y-%m')
     assert ledger.category_filter.currentText() == '餐饮' and ledger.model.rowCount() == 1

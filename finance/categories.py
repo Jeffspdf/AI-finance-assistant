@@ -3,6 +3,36 @@ import re
 CATEGORIES = ['餐饮', '交通', '购物', '居住', '生活缴费', '教育', '医疗', '娱乐', '工资', '生活费', '其他收入', '转账', '其他支出']
 INCOME_CATEGORIES = ['工资','生活费','其他收入']
 EXPENSE_CATEGORIES = [c for c in CATEGORIES if c not in [*INCOME_CATEGORIES,'转账']]
+CATEGORY_ALIASES = {
+    '餐饮': (
+        '吃饭', '饮食', '伙食', '吃的', '吃东西', '餐食', '用餐', '就餐',
+        '早饭', '早餐', '午饭', '午餐', '晚饭', '晚餐', '夜宵', '宵夜',
+        '外卖', '点外卖', '吃喝', '吃吃喝喝', '食堂', '奶茶', '咖啡', '聚餐',
+    ),
+    '交通': (
+        '出行', '交通费', '出行费', '车费', '路费', '通勤', '坐车',
+        '打车费', '打车', '公共交通',
+    ),
+    '购物': ('买东西', '网购', '采购', '日用品'),
+    '居住': ('住的', '住宿', '住房', '居住费', '房租', '租金', '月供', '公寓', '物业', '物业费'),
+    '生活缴费': ('生活交费', '水电', '水费', '电费', '水电费', '燃气', '燃气费', '话费', '网费', '宽带', '宽带费', '通信', '缴费'),
+    '教育': ('学习支出', '教育费', '学费', '课程费', '培训费', '教材', '教材费', '图书', '书店', '培训', '考试'),
+    '医疗': ('看病', '就医', '医疗费', '医药费', '药费', '买药', '医院', '药店', '药房', '挂号', '诊所'),
+    '娱乐': ('玩乐', '游玩', '电影', '电影票', '影院', '游戏', '视频会员', '音乐会员', '演唱会', '健身', '游戏充值'),
+    '工资': ('薪水', '薪资', '奖金'),
+}
+CATEGORY_ALIAS_ITEMS = tuple(
+    (alias, category)
+    for category, aliases in CATEGORY_ALIASES.items()
+    for alias in aliases
+)
+CATEGORY_TERMS = tuple(sorted(
+    [(category, category) for category in CATEGORIES] + list(CATEGORY_ALIAS_ITEMS),
+    key=lambda item: len(item[0]),
+    reverse=True,
+))
+CATEGORY_ALIAS_MAP = dict(CATEGORY_TERMS)
+CATEGORY_ALIAS_PATTERN = re.compile('|'.join(map(re.escape, CATEGORY_ALIAS_MAP)))
 
 
 def category_options(kind):
@@ -45,7 +75,30 @@ def category_in_question(text):
     for category in CATEGORIES:
         if category in text:
             return category
-    for alias in ['吃饭', '饮食', '伙食']:
+    for alias, category in CATEGORY_ALIAS_ITEMS:
         if alias in text:
-            return '餐饮'
+            return category
     return None
+
+
+def categories_in_question(text):
+    """Return distinct canonical categories while preserving their text order."""
+    found = []
+    for category in CATEGORIES:
+        position = text.find(category)
+        if position >= 0:
+            found.append((position, category))
+    for alias, category in CATEGORY_ALIAS_ITEMS:
+        position = text.find(alias)
+        if position >= 0:
+            found.append((position, category))
+    ordered = []
+    for _, category in sorted(found):
+        if category not in ordered:
+            ordered.append(category)
+    return ordered
+
+
+def normalize_category_terms(text):
+    """Canonicalize colloquial category words before deterministic parsing."""
+    return CATEGORY_ALIAS_PATTERN.sub(lambda match: CATEGORY_ALIAS_MAP[match.group()], text)

@@ -65,6 +65,10 @@ QPushButton#sessionHistory { text-align: left; }
 QListWidget#sessionList { background: $surface; border: 1px solid $border; border-radius: 8px; padding: 4px; }
 QListWidget#sessionList::item { min-height: 42px; padding: 6px 10px; }
 QListWidget#sessionList::item:selected { background: $selected; color: $primary; }
+QListWidget#helpTopics { background: $surface; border: 1px solid $border; border-radius: 8px; padding: 4px; }
+QListWidget#helpTopics::item { min-height: 28px; padding: 5px 9px; }
+QListWidget#helpTopics::item:selected { background: $selected; color: $primary; }
+QTextBrowser#helpBody { background: $surface; border: 1px solid $border; border-radius: 9px; }
 QComboBox { background: $surface; border: 1px solid $border; border-radius: 10px;
             min-height: 19px; padding: 6px 30px 6px 10px; }
 QComboBox:hover { border-color: $accent; }

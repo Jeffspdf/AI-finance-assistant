@@ -750,10 +750,23 @@ class ChatPage(QWidget):
                     merchant=state.get('merchant') or '', metric='expense'))))
             actions.addStretch(1)
             body.addLayout(actions)
+            choice_controls = []
             for choice in payload.get('choices', {}):
-                body.addWidget(button(choice, lambda checked=False, value=choice, ctx=payload: self.submit(value, query_context=ctx)))
+                control = button(
+                    choice,
+                    lambda checked=False, value=choice, ctx=payload, controls=choice_controls:
+                    self.choose_clarification(value, ctx, controls),
+                )
+                choice_controls.append(control)
+                body.addWidget(control)
             if payload.get('choices'):
-                body.addWidget(button('取消本次澄清', lambda: self.submit('取消', query_context=payload)))
+                control = button(
+                    '取消本次澄清',
+                    lambda checked=False, ctx=payload, controls=choice_controls:
+                    self.cancel_clarification(ctx, controls),
+                )
+                choice_controls.append(control)
+                body.addWidget(control)
             if payload.get('suggestions'):
                 next_steps = QHBoxLayout()
                 for suggestion in payload['suggestions']:
@@ -1070,6 +1083,27 @@ class ChatPage(QWidget):
     def submit_input(self):
         self.submit(self.input.toPlainText())
 
+    def close_clarification(self, payload, controls):
+        """Close the old clarification card and remove its interactive choices."""
+        payload['choices'] = {}
+        payload['clarification_cancelled'] = True
+        for control in controls:
+            try:
+                control.setEnabled(False)
+                control.hide()
+            except RuntimeError:
+                # The bubble may already have been deleted while history was trimmed.
+                pass
+        self.save_sessions()
+
+    def choose_clarification(self, value, payload, controls):
+        self.submit(value, query_context=payload)
+        self.close_clarification(payload, controls)
+
+    def cancel_clarification(self, payload, controls):
+        self.submit('取消', query_context=payload)
+        self.close_clarification(payload, controls)
+
     def clarify(self, conditions):
         if self.busy:
             return
@@ -1315,7 +1349,8 @@ class ChatPage(QWidget):
                 'period': '你想看哪个月或哪段日期？',
                 'object': '你想看哪个分类、商户，还是全部开销？',
                 'amount': '这笔消费的确切金额是多少？',
-            }.get(missing, '你想查已有记录、分析开销，还是新记一笔？可以直接说「查十月交通」或「帮我记一笔」。')
+            }.get(missing, '你想查已有记录、分析开销、新记一笔，还是做储蓄规划？'
+                           '可以直接说「查十月交通」「帮我记一笔」或「制定储蓄计划」。')
             if error or not plan:
                 prompt = '模型未完成意图判断。' + prompt
             response = dict(answer=prompt)

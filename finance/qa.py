@@ -1,7 +1,7 @@
 from datetime import date
 import re
 import pandas as pd
-from .categories import category_in_question
+from .categories import category_in_question, normalize_category_terms
 from .analytics import yuan
 from .categories import CATEGORIES
 from .evidence import effective_frame,calculation,count_records
@@ -13,6 +13,7 @@ def month_shift(today, offset):
 
 def parse_question(question):
     if not question.strip() or len(question)>500: return None
+    question=normalize_category_terms(question)
     dates=re.findall(r'(?<!\d)\d{4}-\d{2}-\d{2}(?!\d)',question)
     if dates:
         if len(dates)!=2:return None
@@ -46,7 +47,7 @@ def parse_question(question):
     else: return None
     # Require known wording and reject unparsed qualifiers instead of answering a broader question.
     scrub=question.replace('交易','记录')
-    tokens=['上个月','上月','这个月','本月','全部','所有','累计','总共','总','我的','我','请问','请','记录','一共','的','是','有','了','在','多少','几笔','笔数','多少笔','支出','花费','花了','消费','开销','多少钱','收入','工资','生活费','结余','净收入','收支差','预算','超支','占比','比例','最多','最高','最大','哪个','哪一类','分类','类别','餐饮','吃饭','饮食','伙食','交通','购物','居住','生活缴费','教育','医疗','娱乐','其他收入','其他支出','转账','金额','使用','情况','用了','还剩','剩余','目前','？','?','。',' ','，',',']
+    tokens=['上个月','上月','这个月','本月','全部','所有','累计','总共','总','我的','我','请问','请','记录','一共','的','是','有','了','在','上','方面','这块','这一块','多少','几笔','笔数','多少笔','支出','花费','花了','消费','开销','多少钱','收入','工资','生活费','结余','净收入','收支差','预算','超支','占比','比例','最多','最高','最大','哪个','哪一类','分类','类别','餐饮','交通','购物','居住','生活缴费','教育','医疗','娱乐','其他收入','其他支出','转账','金额','使用','情况','用了','还剩','剩余','目前','？','?','。',' ','，',',']
     for token in sorted(tokens,key=len,reverse=True):
         scrub=scrub.replace(token,'')
     scrub=re.sub(r'20\d{2}-(0[1-9]|1[0-2])','',scrub)
@@ -197,7 +198,9 @@ def answer_question(frame, question, today=None, budgets=None, model=None, *, lo
     if metric in ['expense','share','top','budget','compare','breakdown','average_expense']: tx=tx[tx.kind=='支出']
     elif metric in ['income','average_income']: tx=tx[tx.kind=='收入']
     elif metric=='balance': tx=tx[tx.kind!='转账']
-    if category: tx=tx[tx.category==category]
+    categories=intent.get('categories') or []
+    if categories: tx=tx[tx.category.isin(categories)]
+    elif category: tx=tx[tx.category==category]
     if tx.empty and (intent.get('merchant') or intent.get('date_from')) and known_net_scope:
         text=f'{label}中没有符合条件的记录。'
         if requested_months - covered_months:
@@ -208,7 +211,7 @@ def answer_question(frame, question, today=None, budgets=None, model=None, *, lo
                     trace=calculation('answer','query.no_match',tx,inputs=intent,extra=extra))
     if tx.empty and not (known_net_scope or metric=='breakdown' and scoped_coverage):
         return {'answer':f'{label}中没有符合条件的{category or "相关"}记录，无法提供有源记录支持的金额。','evidence':[],'status':'missing','parser':source}
-    total=int(tx.amount_cents.sum()); item=category or ''
+    total=int(tx.amount_cents.sum()); item=category or '、'.join(categories) or ''
     if tx.empty and metric in ('top','compare','average_expense','average_income'):
         return dict(answer='该口径下没有足够计入记录进行排名、比较或均值计算。',evidence=[],status='missing',parser=source)
     if metric=='breakdown':
@@ -284,7 +287,7 @@ def answer_question(frame, question, today=None, budgets=None, model=None, *, lo
         if period=='last_3_complete_months':events=[r for r in events if r['date'][:7] in months]
         if intent.get('date_from'):events=[r for r in events if intent['date_from']<=r['date'][:10]<=intent['date_to']]
         summary=refund_status_summary(events,None if month=='all' else month if month in frame.attrs.get('source_months',[]) else None)
-        if not category:answer+=' 退款流水状态（按实际发生月，可能与抵扣月份不同）：'+refund_status_text(summary)+'。'
+        if not category and not categories:answer+=' 退款流水状态（按实际发生月，可能与抵扣月份不同）：'+refund_status_text(summary)+'。'
     elif refund.get('count') and not category:
         answer+=f' 退款仍待处理（{refund["count"]} 笔），当前支出未扣退款，净支出待定。'
     # Keep the complete calculation explanation for evidence consumers; the UI shows
@@ -323,4 +326,9 @@ def answer_question(frame, question, today=None, budgets=None, model=None, *, lo
         result.update(breakdown=breakdown, amount_note=breakdown_note, display_answer=headline)
     if metric=='compare':
         result.update(amounts=[(name, totals[name]) for name in names], amount_note=difference)
+    if categories and metric=='expense':
+        result.update(
+            amounts=[('、'.join(categories), total)],
+            amount_note=f'已合并统计：{"、".join(categories)}。',
+        )
     return result

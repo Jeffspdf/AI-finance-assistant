@@ -11,7 +11,9 @@ def test_help_is_complete_offline_and_matches_current_actions():
         chapters=load_help(ROOT/'assets/help.md')
     assert tuple(chapters)==HELP_TOPICS
     text='\n'.join(chapters.values())
-    for action in ('删除这笔交易','编辑选中账户','归档选中账户','恢复选中账户','导入账单','查看依据','备份与恢复'):assert action in text
+    for action in ('删除选中','编辑账户','归档／恢复','导入账单','查看依据','备份与恢复',
+                   '退款与对账','预算与提醒','生成候选','删除预算','检查 Qt 更新'):
+        assert action in text
     assert 'https://' not in text and 'C:\\Users' not in text
 
 

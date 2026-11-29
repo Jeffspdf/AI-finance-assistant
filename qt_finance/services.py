@@ -8,7 +8,7 @@ import re
 from finance.agent_runtime import plan_savings_agent
 from finance.agent_tools import confirmed_inputs
 from finance.analytics import yuan
-from finance.categories import category_in_question, category_options
+from finance.categories import category_in_question, category_options, normalize_category_terms
 from finance.demo import initialize_demo
 from finance.importer import money_to_cents, parse_statement
 from finance.qa import answer_question, month_shift, parse_question
@@ -19,6 +19,8 @@ from .monthly_report import monthly_report
 from .monthly_savings import monthly_savings
 from .query_context import normalize_months, change_contributions, month_only_followup
 from .query_errors import QueryFailure, classify_query_error, query_failure
+from .query_state import query_state_to_legacy
+from .query_state_parser import parse_query_state
 
 
 MONTH_NUMBERS = {name: number for number, name in enumerate('一 二 三 四 五 六 七 八 九 十 十一 十二'.split(), 1)}
@@ -151,10 +153,9 @@ def validate_ledger_turn(plan, frame, budgets, months):
             )
         else:
             response = clarify(temporal_error, code=QueryFailure.NO_DATA)
-    elif ('吃喝玩乐' in normalized
-          and re.search(r'20\d{2}-\d{2}|本月|这个月|上个月|上月', normalized)):
+    elif '吃喝玩乐' in normalized:
         response = clarify(
-            '“吃喝玩乐”可能跨餐饮、娱乐等多个分类。请指定要统计的分类，'
+            '无法可靠理解“吃喝玩乐”要按一个分类统计：它可能跨餐饮、娱乐等多个分类。请指定要统计的分类，'
             '例如“餐饮”或“娱乐”；当前不会合并成单一分类。',
             code=QueryFailure.UNSUPPORTED_CONDITION,
         )
@@ -176,6 +177,56 @@ def run_ledger_turn(frame, plan, budgets, client, cancelled):
         if report.get('status') == 'ok':
             report['query_text'] = question
         return dict(result=report, final=True)
+    parsed_state = parse_query_state(
+        normalized,
+        previous=previous,
+        months=months,
+        today=today,
+        merchants=frame.merchant.unique(),
+        client=client,
+        cancelled=cancelled,
+    )
+    if parsed_state is not None:
+        state = parsed_state['state']
+        # Keep the legacy specialist paths for queries that do not name a
+        # category; this layer is intended to stabilize category semantics.
+        if state.get('categories') or parsed_state.get('source') in ('category_follow_up', 'multi_category'):
+            if 'period' in state.get('missing', ()):
+                return dict(result=query_failure(
+                    QueryFailure.MISSING_PERIOD,
+                    '你想查询哪个月份？',
+                ), final=True)
+            if 'category_mode' in state.get('ambiguous', ()):
+                categories = state['categories']
+                joined = '和'.join(categories)
+                period = state.get('period', '')
+                return dict(result=query_failure(
+                    QueryFailure.UNSUPPORTED_CONDITION,
+                    f'你是在问{joined}的合计支出，还是分别查看各分类金额？',
+                    choices=(
+                        (f'合计看{joined}', f'{period} {joined}合计花了多少钱'),
+                        (f'分别看{joined}', f'{period} {joined}分别花了多少钱'),
+                    ),
+                    clarify=dict(period=period, category='', merchant='', metric='expense'),
+                ), final=True)
+            intent = query_state_to_legacy(state)
+            result = answer_question(
+                frame,
+                normalized,
+                today=today,
+                budgets=budgets,
+                model=None,
+                local_intent=intent,
+            )
+            return dict(
+                result=result,
+                final=False,
+                parsed=intent,
+                follow_up=None,
+                model_follow_up=False,
+                combined=None,
+                overrun=None,
+            )
     compiled, prompt = ((None, None) if plan['month_patch'] else
                         compile_query(normalized, previous, months, today, frame.merchant.unique()))
     if prompt:
@@ -246,7 +297,21 @@ def run_ledger_turn(frame, plan, budgets, client, cancelled):
     elif combined:
         intent = dict(metric='balance', period=combined[1])
     else:
-        intent = follow_up or category_breakdown(normalized) or merchant_expense(normalized)
+        intent = follow_up or category_breakdown(normalized)
+        if intent and intent.get('clarify_categories'):
+            categories = intent['clarify_categories']
+            joined = '和'.join(categories)
+            period = intent['period']
+            return dict(result=query_failure(
+                QueryFailure.UNSUPPORTED_CONDITION,
+                f'你是在问{joined}的合计支出，还是分别查看各分类金额？',
+                choices=(
+                    (f'合计看{joined}', f'{period} {joined}合计花了多少钱'),
+                    (f'分别看{joined}', f'{period} {joined}分别花了多少钱'),
+                ),
+                clarify=dict(period=period, category='', merchant='', metric='expense'),
+            ), final=True)
+        intent = intent or merchant_expense(normalized)
     parsed = intent or parse_question(normalized)
     if (parsed and parsed.get('period') == 'all' and not parsed.get('date_from')
             and re.search(r'月|年|日|号|昨天|今天|上周|本周|最近|季度', normalized)):
@@ -369,7 +434,13 @@ def present_ledger_turn(frame, execution, plan, budgets):
                         totals[name] = totals.get(name, 0) + row['amount_cents']
                 merchant = max(merchants, key=lambda name: totals[name])
                 suggestions.append(f'只看{merchant}')
-                result['suggestion_labels'] = {suggestions[-1]: f'{scope} · 只看{merchant}'}
+                result.setdefault('suggestion_labels', {})[suggestions[-1]] = f'{scope} · 只看{merchant}'
+            elif (executed.get('metric') == 'expense'
+                  and executed.get('categories') and not executed.get('merchant')):
+                joined = '和'.join(executed['categories'])
+                label = f'分别看{joined}'
+                suggestions.append(label)
+                result.setdefault('suggestion_labels', {})[label] = f'{scope} {joined}各花了多少钱？'
             elif (executed.get('metric') == 'expense'
                   and not executed.get('category') and not executed.get('merchant')):
                 suggestions.extend(['查看分类构成', '查看交易明细'])
@@ -429,16 +500,23 @@ def query_ledger(path, question, client, cancelled, *, previous=None):
 
 
 def category_breakdown(question):
+    question = normalize_category_terms(question)
     names = '|'.join(map(re.escape, category_options('支出')))
     separator = r'\s*[、，,和与及]\s*'
     match = re.fullmatch(
         rf'(?:请问\s*)?(上个月|上月|本月|这个月|20\d{{2}}-(?:0[1-9]|1[0-2]))\s*的?\s*'
         rf'((?:{names})(?:{separator}(?:{names}))+)\s*'
-        r'(?:各自?|分别)(?:花了?|净支出|支出|是)?(?:是)?多少(?:钱|元)?[？?。]?', question)
+        r'(?:(各自?|分别|合计|一共|总共|共计|统共|加起来|一起))?\s*'
+        r'(?:花了?|净支出|支出|消费|花费)?\s*(?:是)?多少(?:钱|元)?[？?。]?', question)
     if not match:
         return None
     categories = list(dict.fromkeys(re.split(separator, match[2])))
     period = {'上个月': 'last_month', '上月': 'last_month', '本月': 'this_month', '这个月': 'this_month'}.get(match[1], match[1])
+    mode = match[3]
+    if mode in ('合计', '一共', '总共', '共计', '统共', '加起来', '一起'):
+        return dict(metric='expense', period=period, categories=categories)
+    if mode is None:
+        return dict(clarify_categories=categories, period=period)
     if len(categories) == 2:
         return dict(metric='compare', period=period, compare_categories=categories)
     return dict(metric='breakdown', period=period, categories=categories)
@@ -462,7 +540,11 @@ def follow_up_query(question, previous, today, client, cancelled, *, original_qu
         return None, False
     text = question.rstrip('？?。！!').strip()
     names = '|'.join(map(re.escape, category_options('支出')))
-    category = re.fullmatch(rf'(?:那|那么|只看|只查)\s*({names})\s*呢?', text)
+    category = re.fullmatch(
+        rf'(?:(?:那|那么)\s*)?(?:在\s*)?(?:(?:只看|只查|想看|看)\s*)?'
+        rf'({names})(?:\s*(?:上|方面|这(?:一)?块(?:儿)?|这边))?\s*(?:呢|怎么样)?',
+        text,
+    )
     category = category or re.fullmatch(rf'不是(?:那个|这类|这个)[，, ]*是\s*({names})', text)
     merchant = re.fullmatch(r'(?:那[，, ]*)?只(?:看|查)\s*(?:商户[:：]\s*)?([^，,；;。！？?]{1,50})', text)
     compare = re.fullmatch(r'(?:那)?这(?:两|2)个月(?:的)?(?:支出)?(?:相比)?(?:差多少|相差多少|对比一下)', text)

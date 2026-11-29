@@ -197,6 +197,7 @@ class ModelClient:
             '识别理财对话的意图。只返回 JSON {"action":"analysis|expense|query|clarify",'
             '"reference":"current|none","missing":"intent|period|object|amount|none"}。'
             '消费习惯、钱去了哪里、如何少花属于 analysis；查询实际账单数值、记录、分类属于 query；已发生消费且确有记账意图才选 expense；'
+            '如果一句话可能同时表示查账、记账或储蓄规划，选择 clarify，不要把猜测写成确定意图。'
             '描述工资发放后很快没钱、入不敷出或担心撑不到月底，即使没有问号，也属于收支和现金流 analysis。'
             '如果没有明确指定月份而可按最近完整月份查看，analysis 的 missing 为 none，时间由本地按账本覆盖确定。'
             '普通感叹或无法确认目标时选 clarify。current 仅用于明确指向刚展示结果或回答待答问题。'
@@ -228,3 +229,21 @@ class ModelClient:
         result=self._json('Understand a Chinese transaction query, NEVER calculate. Return JSON fields metric (expense,income,balance,count,top,share,budget,compare,average_expense,average_income), category (null or allowed label), period (this_month,last_month,all,YYYY-MM,last_3_complete_months). Optional merchant must be literal text from user. Optional date_from/date_to must both be exact YYYY-MM-DD from user; use period all with dates. Optional compare_categories contains exactly two labels; use metric compare and category null. Preserve EVERY condition, never broaden. For ambiguous/unsupported/future/investment/refund questions return {"unsupported":true}. Allowed categories: '+json.dumps(CATEGORIES,ensure_ascii=False),{'question':question})
         from .qa import validate_model_intent
         return validate_model_intent(question,result)
+
+    def parse_query_state(self, question):
+        """Return a bounded QueryState candidate; local code still validates and executes it."""
+        return self._json(
+            'Extract one read-only ledger query as JSON. Never calculate amounts, never write, '
+            'never invent a merchant or amount. Return fields: task="ledger_query", '
+            'metric one of expense,income,balance,count,top,share,budget,compare,'
+            'average_expense,average_income; period one of this_month,last_month,all,'
+            'YYYY-MM,last_3_complete_months; date_from/date_to exact YYYY-MM-DD or null; '
+            'categories array of canonical labels; merchant exact literal from user or null; '
+            'category_mode single|separate|total; basis net|gross; '
+            'missing array; ambiguous array. Use category_mode=separate for "分别/各", '
+            'total for "合计/一共/加起来", and single for one category. If a multi-category '
+            'query has no total/separate marker, put "category_mode" in both missing and '
+            'ambiguous. Allowed categories: ' + json.dumps(CATEGORIES, ensure_ascii=False),
+            {'question': question},
+            timeout=15,
+        )
